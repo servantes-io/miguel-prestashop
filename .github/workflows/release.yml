@@ -9,15 +9,16 @@ jobs:
   build:
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
     steps:
     - uses: actions/checkout@v5
 
     - name: Package
       run: make build-zip
 
-    - uses: ncipollo/release-action@v1
+    # Alfred creates the GitHub release from this artifact once its release is done.
+    - uses: actions/upload-artifact@v4
       with:
-        draft: true
-        generateReleaseNotes: true
-        artifacts: "miguel.zip"
+        name: miguel-zip
+        path: miguel.zip
+        if-no-files-found: error
