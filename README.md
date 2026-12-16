@@ -42,6 +42,11 @@ You will then see all the options for setting up the module.
     - **The user purchased books from Miguel as well as other products**<br/>
       Miguel will only change the order status if everything went smoothly and the order contains various products.
 
+- **Order states that remove the order from Miguel**<br/>
+  An order that reaches one of these states is removed from Miguel and the customer loses its e-books. By default
+  cancelled, refunded and payment error; add your own cancellation states here. An order whose every line was refunded
+  by credit slips is removed too, and lines refunded in full are no longer sent.
+
 - **Enable Miguel**<br/>
   Enabling Miguel's operation. Change if you need to temporarily pause the module, otherwise leave it on.
 
