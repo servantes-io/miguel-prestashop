@@ -208,7 +208,7 @@ class MiguelSettings
     public static function getRemovingOrderStates()
     {
         $raw = \Configuration::get(self::REMOVING_ORDER_STATES_KEY);
-        if (false === $raw || null === $raw) {
+        if (!is_string($raw)) {
             return array_values(array_filter(array_map(function ($name) {
                 return (int) \Configuration::get($name);
             }, self::DEFAULT_REMOVING_ORDER_STATES)));
