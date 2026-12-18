@@ -44,3 +44,28 @@
     border-color: #faebcc;
     background-color: #fcf8e3;
 }
+
+/*
+ settings form: every field as wide as the text inputs, a quieter second label line, labels left-aligned once they sit above the field
+ */
+#module_form .form-group select,
+#module_form .form-group .chosen-container {
+    width: 100% !important;
+    max-width: none;
+}
+#module_form .miguel-label-sub {
+    font-size: 12px;
+    font-weight: 400;
+    color: #6c868e;
+}
+@media (max-width: 1199px) {
+    #module_form .form-group > .control-label {
+        display: block;
+        width: 100%;
+        text-align: left;
+        padding-right: 0;
+    }
+    #module_form .form-group > .control-label .label-tooltip {
+        padding-left: 0;
+    }
+}

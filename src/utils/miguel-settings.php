@@ -30,6 +30,11 @@ class MiguelSettings
     public const NEW_STATE_AUTO_CHANGE_MIGUEL_ONLY_KEY = 'MIGUEL_NEW_STATE_AUTO_CHANGE_MIGUEL_ONLY';
     public const NEW_STATE_AUTO_CHANGE_MIGUEL_OTHERS_KEY = 'MIGUEL_NEW_STATE_AUTO_CHANGE_MIGUEL_OTHERS';
     public const API_ENABLE_KEY = 'MIGUEL_API_ENABLE';
+    /** Order states that remove an order from Miguel, as a comma list of ids. Never saved: the default states. */
+    public const REMOVING_ORDER_STATES_KEY = 'MIGUEL_REMOVING_ORDER_STATES';
+
+    /** PrestaShop's cancelled, refunded and payment error — WooCommerce's default cancelled, refunded and failed. */
+    public const DEFAULT_REMOVING_ORDER_STATES = ['PS_OS_CANCELED', 'PS_OS_REFUND', 'PS_OS_ERROR'];
 
     public const ENV_PROD = 'prod';
     public const ENV_STAGING = 'staging';
@@ -84,6 +89,7 @@ class MiguelSettings
         foreach (self::getAllKeys() as $key) {
             \Configuration::deleteByName($key);
         }
+        \Configuration::deleteByName(self::REMOVING_ORDER_STATES_KEY);
     }
 
     public static function getAll()
@@ -191,6 +197,35 @@ class MiguelSettings
         }
 
         return (int) $new_state_id_raw;
+    }
+
+    /**
+     * Ids of the order states that remove an order from Miguel. Saved empty is a real answer (nothing removes an
+     * order), so only a value never saved falls back to the default states.
+     *
+     * @return int[]
+     */
+    public static function getRemovingOrderStates()
+    {
+        $raw = \Configuration::get(self::REMOVING_ORDER_STATES_KEY);
+        if (!is_string($raw)) {
+            return array_values(array_filter(array_map(function ($name) {
+                return (int) \Configuration::get($name);
+            }, self::DEFAULT_REMOVING_ORDER_STATES)));
+        }
+
+        return array_values(array_filter(array_map('intval', explode(',', (string) $raw))));
+    }
+
+    /**
+     * @param array<int|string> $stateIds
+     */
+    public static function setRemovingOrderStates(array $stateIds)
+    {
+        \Configuration::updateValue(
+            self::REMOVING_ORDER_STATES_KEY,
+            implode(',', array_values(array_filter(array_map('intval', $stateIds))))
+        );
     }
 
     public static function setNewStateAutoChange($miguel_only, $state_id)
