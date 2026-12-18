@@ -250,4 +250,10 @@ class OrderRemovalFeedTest extends DatabaseTestCase
         $this->assertTrue($entry['deleted']);
         $this->assertSame(date(DATE_ISO8601, strtotime('2021-06-01 12:00:00')), $entry['update_date']);
     }
+
+    public function testCancelledOrderWithoutMiguelProductsIsLeftOut()
+    {
+        $this->assertNull($this->feedEntry($this->order($this->state('PS_OS_CANCELED'), ['' => [1, 0]])),
+            'Miguel never had the order');
+    }
 }

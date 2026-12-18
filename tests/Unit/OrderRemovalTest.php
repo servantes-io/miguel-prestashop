@@ -86,6 +86,16 @@ class OrderRemovalTest extends DatabaseTestCase
         $this->assertFalse(MiguelOrderRemoval::isRemovingState((int) Configuration::get('PS_OS_CANCELED')));
     }
 
+    public function testSavedEmptySurvivesTheNextRequest()
+    {
+        MiguelSettings::setRemovingOrderStates([]);
+        // The next request reads the configuration from the database, not this request's cache.
+        Configuration::clearConfigurationCacheForTesting();
+        Configuration::loadConfiguration();
+
+        $this->assertSame([], MiguelSettings::getRemovingOrderStates());
+    }
+
     public function testSavedStatesReplaceTheDefault()
     {
         MiguelSettings::setRemovingOrderStates([42, '7']);
@@ -205,6 +215,23 @@ class OrderRemovalTest extends DatabaseTestCase
         $order = $this->orderWithLines(['' => [1, 1]]);
 
         $this->assertFalse(MiguelOrderRemoval::isRemoved(
+            $order, OrderDetail::getList($order->id), (int) Configuration::get('PS_OS_PAYMENT')));
+    }
+
+    public function testTwoCreditSlipsEachForHalfOfALineRefundItWhole()
+    {
+        $order = $this->orderWithLines(['9788024271101' => [2, 0]]);
+        $detail = OrderDetail::getList($order->id)[0];
+        foreach ([996, 997] as $slip) {
+            \Db::getInstance()->insert('order_slip_detail', [
+                'id_order_slip' => $slip,
+                'id_order_detail' => (int) $detail['id_order_detail'],
+                'product_quantity' => 1,
+                'amount_tax_incl' => (float) $detail['total_price_tax_incl'] / 2,
+            ]);
+        }
+
+        $this->assertTrue(MiguelOrderRemoval::isRemoved(
             $order, OrderDetail::getList($order->id), (int) Configuration::get('PS_OS_PAYMENT')));
     }
 }

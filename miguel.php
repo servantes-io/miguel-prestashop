@@ -633,8 +633,12 @@ class Miguel extends PaymentModule
      */
     private function syncOrder(Order $order, $stateId, $paid)
     {
-        if (MiguelOrderRemoval::isRemoved($order, OrderDetail::getList($order->id), $stateId)) {
-            $this->curlDelete('/v2/orders/' . rawurlencode($order->reference));
+        $details = OrderDetail::getList($order->id);
+        if (MiguelOrderRemoval::isRemoved($order, $details, $stateId)) {
+            // An order with no Miguel product never reached Miguel: nothing to remove.
+            if ([] !== MiguelApiCreateOrderRequest::createProductsArray($order, $details, true)) {
+                $this->curlDelete('/v2/orders/' . rawurlencode($order->reference));
+            }
 
             return;
         }

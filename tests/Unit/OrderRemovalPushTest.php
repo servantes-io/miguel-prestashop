@@ -5,6 +5,7 @@ namespace Tests\Unit;
 use Configuration;
 use Db;
 use Miguel;
+use Miguel\Utils\MiguelErrorReporter;
 use Miguel\Utils\MiguelSettings;
 use Order;
 use Product;
@@ -82,6 +83,27 @@ class OrderRemovalPushTest extends DatabaseTestCase
         $this->changeState($order, 'PS_OS_CANCELED');
 
         $this->assertSame(['DELETE /v2/orders/' . $order->reference], $this->calls());
+    }
+
+    public function testCancelledOrderWithoutMiguelProductsSendsNothing()
+    {
+        $order = $this->order(['' => [1, 0]]);
+
+        $this->changeState($order, 'PS_OS_CANCELED');
+        $this->changeState($order, 'PS_OS_ERROR');
+
+        $this->assertSame([], $this->calls(), 'Miguel never had the order');
+    }
+
+    public function testReinstatedOrderIsSentAgain()
+    {
+        $order = $this->order();
+        $order->current_state = (int) Configuration::get('PS_OS_CANCELED');
+        $order->save();
+
+        $this->changeState($order, 'PS_OS_PAYMENT');
+
+        $this->assertSame(['POST /v2/orders'], $this->calls(), 'the new state decides, not the saved one');
     }
 
     public function testPaidOrderIsStillSent()
@@ -165,5 +187,46 @@ class OrderRemovalPushTest extends DatabaseTestCase
 
         $this->assertTrue((bool) upgrade_module_1_6_0($module));
         $this->assertSame(['actionOrderSlipAdd'], $module->registered);
+    }
+
+    public function testCreditSlipSendsNothingWhileTheModuleIsDisabled()
+    {
+        $order = $this->order(['9788024271101' => [1, 1]]);
+        MiguelSettings::setEnabled(false);
+
+        (new Miguel())->hookActionOrderSlipAdd(['order' => $order]);
+
+        $this->assertSame([], $this->calls());
+    }
+
+    public function testCreditSlipSendsNothingDuringMiguelsOwnChange()
+    {
+        $order = $this->order(['9788024271101' => [1, 1]]);
+        $suppress = new \ReflectionProperty(Miguel::class, 'suppressOutboundOrderSync');
+        $suppress->setAccessible(true);
+        $suppress->setValue(null, true);
+        try {
+            (new Miguel())->hookActionOrderSlipAdd(['order' => $order]);
+        } finally {
+            $suppress->setValue(null, false);
+        }
+
+        $this->assertSame([], $this->calls());
+    }
+
+    public function testFailedDeleteLeavesTheStateChangeAndIsReported()
+    {
+        Configuration::deleteByName(MiguelErrorReporter::BUFFER_KEY);
+        $order = $this->order();
+        MiguelStubServer::respond(500, '{"code":"boom"}');
+
+        // No exception reaches the shop: its own state change goes on.
+        $this->changeState($order, 'PS_OS_CANCELED');
+
+        $this->assertSame(['DELETE /v2/orders/' . $order->reference], $this->calls());
+        $statuses = array_map(function ($entry) {
+            return isset($entry['report']['httpStatus']) ? $entry['report']['httpStatus'] : null;
+        }, MiguelErrorReporter::getBuffer());
+        $this->assertContains(500, $statuses, 'the failed call is buffered for the error report');
     }
 }
