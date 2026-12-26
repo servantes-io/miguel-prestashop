@@ -22,6 +22,7 @@ require_once 'src/utils/miguel-api-order-payment.php';
 require_once 'src/utils/miguel-api-order-cancel.php';
 require_once 'src/utils/miguel-api-v2-order-request.php';
 require_once 'src/utils/miguel-api-v2-order-mapper.php';
+require_once 'src/utils/miguel-order-removal.php';
 require_once 'src/utils/miguel-api-error.php';
 require_once 'src/utils/miguel-api-dispatcher.php';
 require_once 'src/utils/miguel-error-reporter.php';
@@ -37,6 +38,7 @@ use Miguel\Utils\MiguelApiResponse;
 use Miguel\Utils\MiguelApiV2OrderMapper;
 use Miguel\Utils\MiguelApiV2OrderRequest;
 use Miguel\Utils\MiguelErrorReporter;
+use Miguel\Utils\MiguelOrderRemoval;
 use Miguel\Utils\MiguelSettings;
 
 // uncomment this line for debugging (look for debug.log in the module directory)
@@ -58,6 +60,7 @@ class Miguel extends PaymentModule
         'actionEmailSendBefore', // suppress customer mail for API-created unpaid orders
         'displayCustomerAccount', // called when the customer account is displayed
         'actionCronJob', // called by the "Cron tasks manager" module; sends the buffered error reports
+        'actionOrderSlipAdd', // called when a credit slip (partial refund) is issued
     ];
 
     /** Seconds to wait for the connect POST during upgrade so the upgrade screen never hangs. */
@@ -80,7 +83,7 @@ class Miguel extends PaymentModule
     {
         $this->name = 'miguel';
         $this->tab = 'administration';
-        $this->version = '1.5.0';
+        $this->version = '1.6.0';
         $this->author = 'Servantes';
         $this->need_instance = 1;
         $this->bootstrap = true;
@@ -329,7 +332,7 @@ class Miguel extends PaymentModule
                     ],
                     [
                         'type' => 'select',
-                        'label' => $this->l('Automatic order status change') . '<br>' . $this->l('The user has only purchased books from Miguel'),
+                        'label' => $this->l('Automatic order status change') . '<br><span class="miguel-label-sub">' . $this->l('The user has only purchased books from Miguel') . '</span>',
                         'name' => MiguelSettings::NEW_STATE_AUTO_CHANGE_MIGUEL_ONLY_KEY,
                         'desc' => $this->l('Set if you want to automatically change the status after the order is completed.'),
                         'default_value' => 'NEW_STATE_AUTO_CHANGE_MIGUEL_ONLY',
@@ -341,12 +344,25 @@ class Miguel extends PaymentModule
                     ],
                     [
                         'type' => 'select',
-                        'label' => $this->l('Automatic order status change') . '<br>' . $this->l('User has purchased books from Miguel and other products'),
+                        'label' => $this->l('Automatic order status change') . '<br><span class="miguel-label-sub">' . $this->l('User has purchased books from Miguel and other products') . '</span>',
                         'name' => MiguelSettings::NEW_STATE_AUTO_CHANGE_MIGUEL_OTHERS_KEY,
                         'desc' => $this->l('Set if you want to automatically change the status after the order is completed.'),
                         'default_value' => 'NEW_STATE_AUTO_CHANGE_MIGUEL_OTHERS',
                         'options' => [
                             'query' => $this->getOrderStatesQuerySelector(),
+                            'id' => 'id',
+                            'name' => 'name',
+                        ],
+                    ],
+                    [
+                        'type' => 'select',
+                        'multiple' => true,
+                        'class' => 'chosen',
+                        'label' => $this->l('Order states that remove the order from Miguel'),
+                        'name' => MiguelSettings::REMOVING_ORDER_STATES_KEY . '[]',
+                        'desc' => $this->l('Reaching one of these states takes the e-books away from the customer. An order whose every line was refunded by credit slips is removed too.'),
+                        'options' => [
+                            'query' => array_slice($this->getOrderStatesQuerySelector(), 1), // without "Do not change status"
                             'id' => 'id',
                             'name' => 'name',
                         ],
@@ -402,7 +418,9 @@ class Miguel extends PaymentModule
      */
     protected function getConfigFormValues()
     {
-        return MiguelSettings::getAll();
+        return MiguelSettings::getAll() + [
+            MiguelSettings::REMOVING_ORDER_STATES_KEY . '[]' => MiguelSettings::getRemovingOrderStates(),
+        ];
     }
 
     /**
@@ -410,11 +428,13 @@ class Miguel extends PaymentModule
      */
     protected function postProcess()
     {
-        $form_values = $this->getConfigFormValues();
-
-        foreach (array_keys($form_values) as $key) {
+        foreach (array_keys(MiguelSettings::getAll()) as $key) {
             MiguelSettings::save($key, Tools::getValue($key));
         }
+
+        // Nothing selected submits nothing: the merchant asks for no state to remove orders.
+        $removingStates = Tools::getValue(MiguelSettings::REMOVING_ORDER_STATES_KEY);
+        MiguelSettings::setRemovingOrderStates(is_array($removingStates) ? $removingStates : []);
     }
 
     /**
@@ -504,7 +524,12 @@ class Miguel extends PaymentModule
         $body_orders['created_date'] = date(DATE_ISO8601, strtotime($order->date_add));
         $body_orders['purchase_date'] = date(DATE_ISO8601, strtotime($order->date_add));
         if (isset($params['getUpdatedOrders'])) {
-            $body_orders['update_date'] = date(DATE_ISO8601, strtotime($order->date_upd)); // aktuální datum tam je až po provedení funkce
+            // A credit slip does not touch the order's date_upd; the later of the two is when the order last changed.
+            $updated = $order->date_upd;
+            if (!empty($params['slip_date_upd']) && strtotime($params['slip_date_upd']) > strtotime($updated)) {
+                $updated = $params['slip_date_upd'];
+            }
+            $body_orders['update_date'] = date(DATE_ISO8601, strtotime($updated)); // aktuální datum tam je až po provedení funkce
         }
         if (isset($params['newOrderStatus'])) {
             $body_orders['paid'] = ($params['newOrderStatus']->paid ? (true) : (false));
@@ -512,7 +537,17 @@ class Miguel extends PaymentModule
             $body_orders['paid'] = ($order->hasBeenPaid() ? (true) : (false));
         }
         $body_orders['currency_code'] = $currency->iso_code;
-        $body_orders['products'] = MiguelApiCreateOrderRequest::createProductsArray($order, $order_detail);
+        $state_id = isset($params['newOrderStatus']) ? (int) $params['newOrderStatus']->id : (int) $order->current_state;
+        $body_orders['deleted'] = MiguelOrderRemoval::isRemoved($order, $order_detail, $state_id);
+        if ($body_orders['deleted']) {
+            // An older Miguel ignores `deleted` and re-creates the order its push removed: unpaid, it never processes it.
+            $body_orders['paid'] = false;
+        }
+        // A removed order keeps its full list, so an older Miguel, which ignores `deleted`, reads it as before.
+        $body_orders['products'] = MiguelApiCreateOrderRequest::createProductsArray(
+            $order, $order_detail, $body_orders['deleted']);
+        // Miguel does not take its app orders back from this feed, so lines refunded in full reach it by their codes.
+        $body_orders['refunded_products'] = MiguelApiCreateOrderRequest::refundedProductCodes($order, $order_detail);
 
         if (defined('_LOGGER_')) {
             $this->_logger->logDebug('Order result: ' . json_encode($body_orders));
@@ -544,27 +579,80 @@ class Miguel extends PaymentModule
             if (false == Validate::isLoadedObject($order)) {
                 return;
             }
-            if ($this->isMiguelOutboundOrder((int) $order->id)) {
-                return;
-            }
 
-            $paid = isset($params['newOrderStatus'])
-                ? (bool) $params['newOrderStatus']->paid
-                : $order->hasBeenPaid();
-
-            $body_order = MiguelApiV2OrderRequest::build($order, $paid);
-            if (null === $body_order) {
-                // no products, or none with a reference — nothing to send
-                return;
-            }
-
-            $this->curlPost('/v2/orders', $body_order);
+            // The hook runs before the new state is saved, so it comes from the params.
+            $newState = isset($params['newOrderStatus']) ? $params['newOrderStatus'] : null;
+            $this->syncOrder(
+                $order,
+                null !== $newState && isset($newState->id) ? (int) $newState->id : (int) $order->current_state,
+                null !== $newState ? (bool) $newState->paid : $order->hasBeenPaid()
+            );
         } catch (Throwable $e) {
             // A failed sync must not break the status change — at checkout, the customer's order.
             MiguelErrorReporter::report('ORDER_SYNC_FAILED', $e->getMessage(), [
                 'context' => ['orderId' => (string) (int) $params['id_order']],
             ]);
         }
+    }
+
+    /**
+     * A credit slip leaves the order's state as it was, but takes lines away from the customer, maybe all of them.
+     *
+     * @param array<string,mixed> $params ['order' => Order, 'productList' => …, 'qtyList' => …]
+     */
+    public function hookActionOrderSlipAdd($params)
+    {
+        if (self::$suppressOutboundOrderSync || false == MiguelSettings::getEnabled()) {
+            return;
+        }
+        if (!isset($params['order']) || !($params['order'] instanceof Order)) {
+            return;
+        }
+
+        try {
+            // Reloaded: the caller's object may predate the refunded quantities.
+            $order = new Order((int) $params['order']->id);
+            if (false == Validate::isLoadedObject($order)) {
+                return;
+            }
+            $this->syncOrder($order, (int) $order->current_state, $order->hasBeenPaid());
+        } catch (Throwable $e) {
+            MiguelErrorReporter::report('ORDER_SYNC_FAILED', $e->getMessage(), [
+                'context' => ['orderId' => (string) (int) $params['order']->id],
+            ]);
+        }
+    }
+
+    /**
+     * Tell Miguel what the customer now has: a removed order (MiguelOrderRemoval) is deleted — Miguel's app orders
+     * too — and any other order not created by Miguel is sent whole.
+     *
+     * @param Order $order
+     * @param int $stateId
+     * @param bool $paid
+     */
+    private function syncOrder(Order $order, $stateId, $paid)
+    {
+        $details = OrderDetail::getList($order->id);
+        if (MiguelOrderRemoval::isRemoved($order, $details, $stateId)) {
+            // An order with no Miguel product never reached Miguel: nothing to remove.
+            if ([] !== MiguelApiCreateOrderRequest::createProductsArray($order, $details, true)) {
+                $this->curlDelete('/v2/orders/' . rawurlencode($order->reference));
+            }
+
+            return;
+        }
+        if ($this->isMiguelOutboundOrder((int) $order->id)) {
+            return;
+        }
+
+        $body_order = MiguelApiV2OrderRequest::build($order, $paid);
+        if (null === $body_order) {
+            // no products, or none with a reference — nothing to send
+            return;
+        }
+
+        $this->curlPost('/v2/orders', $body_order);
     }
 
     /**
@@ -704,6 +792,47 @@ class Miguel extends PaymentModule
         }
 
         MiguelErrorReporter::reportFailedCall('POST', $uri, $http_status, $response, $curl_error);
+
+        return false;
+    }
+
+    /**
+     * @param string $uri
+     *
+     * @return bool whether Miguel answered 2xx (it answers 204 whether or not it had the order)
+     */
+    public function curlDelete($uri)
+    {
+        $configuration = $this->getCurrentApiConfiguration();
+        if (false == $configuration || false == $configuration['api_enable']) {
+            return false;
+        }
+
+        $curl = curl_init();
+        curl_setopt_array($curl, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_URL => $configuration['url'] . $uri,
+            CURLOPT_SSL_VERIFYPEER => 0,
+            CURLOPT_SSL_VERIFYHOST => 0,
+            CURLOPT_CUSTOMREQUEST => 'DELETE',
+            CURLOPT_HTTPHEADER => [
+                'Authorization: Bearer ' . $configuration['token'],
+                'Accept-Language: ' . $this->getLanguageCode(),
+                'User-Agent: ' . $this->getUserAgent(),
+            ],
+        ]);
+
+        $response = curl_exec($curl);
+        $http_status = curl_getinfo($curl, CURLINFO_HTTP_CODE);
+        $curl_error = curl_error($curl);
+        curl_close($curl);
+        if ($http_status >= 200 && $http_status < 300) {
+            $this->flushErrorReportsAfterSuccess();
+
+            return true;
+        }
+
+        MiguelErrorReporter::reportFailedCall('DELETE', $uri, $http_status, $response, $curl_error);
 
         return false;
     }
@@ -1005,20 +1134,37 @@ class Miguel extends PaymentModule
     {
         $date_upd = date('Y-m-d H:i:s', strtotime($updated_since));
 
-        $request = 'SELECT o.`id_order` FROM `' . _DB_PREFIX_ . 'orders` o
+        // A credit slip (partial refund) changes what the customer has without touching the order's date_upd.
+        $request = 'SELECT o.`id_order`,
+                (SELECT MAX(slip.`date_upd`) FROM `' . _DB_PREFIX_ . 'order_slip` slip
+                    WHERE slip.`id_order` = o.`id_order`) AS slip_date_upd,
+                EXISTS (
+                    SELECT 1 FROM `' . _DB_PREFIX_ . 'miguel_outbound_order` outbound
+                    WHERE outbound.`id_order` = o.`id_order`
+                ) AS outbound
+            FROM `' . _DB_PREFIX_ . 'orders` o
             WHERE o.`date_upd` >= "' . pSQL($date_upd) . '"
-            AND NOT EXISTS (
-                SELECT 1 FROM `' . _DB_PREFIX_ . 'miguel_outbound_order` outbound
-                WHERE outbound.`id_order` = o.`id_order`
+            OR EXISTS (
+                SELECT 1 FROM `' . _DB_PREFIX_ . 'order_slip` slip
+                WHERE slip.`id_order` = o.`id_order` AND slip.`date_upd` >= "' . pSQL($date_upd) . '"
             )';
         $db = Db::getInstance(false);
         $result = $db->executeS($request);
 
         $updated_orders = [];
         foreach ($result as $key => $order) {
-            $params = ['id_order' => $order['id_order'], 'getUpdatedOrders' => true];
+            $params = [
+                'id_order' => $order['id_order'],
+                'getUpdatedOrders' => true,
+                'slip_date_upd' => $order['slip_date_upd'],
+            ];
 
             $order_data = $this->createOrderDetailArray($params);
+            // Miguel created its app orders; sending one back would duplicate it. Only its removal, or lines refunded
+            // in full, are news to Miguel.
+            if ($order_data && $order['outbound'] && !$order_data['deleted'] && [] === $order_data['refunded_products']) {
+                continue;
+            }
             if ($order_data) {
                 // add only real orders (not false values)
                 $updated_orders[] = $order_data;

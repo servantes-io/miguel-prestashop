@@ -102,14 +102,20 @@ class MiguelApiCreateOrderRequest
      * Create an array of products from order detail
      *
      * @param array $order_detail Order detail array
+     * @param bool $includeRefunded also lines refunded in full, which are left out by default: they no longer
+     *                              belong to the customer
      *
      * @return array Array of products in JSON format
      */
-    public static function createProductsArray(\Order $order, array $order_detail)
+    public static function createProductsArray(\Order $order, array $order_detail, $includeRefunded = false)
     {
         $items = [];
 
         foreach ($order_detail as $key => $product) {
+            if (!$includeRefunded && self::isRefunded($product)) {
+                continue;
+            }
+
             // Check if the product is a pack
             $product_id = (int) $product['product_id'];
 
@@ -189,6 +195,54 @@ class MiguelApiCreateOrderRequest
         }
 
         return $products;
+    }
+
+    /**
+     * Codes of the products credit slips took from the customer: on lines refunded in full, and on no line kept.
+     *
+     * @param array $order_detail Order detail array
+     *
+     * @return string[]
+     */
+    public static function refundedProductCodes(\Order $order, array $order_detail)
+    {
+        $refundedLines = array_values(array_filter($order_detail, [self::class, 'isRefunded']));
+        if ([] === $refundedLines) {
+            return [];
+        }
+
+        $kept = array_column(self::createProductsArray($order, $order_detail), 'code');
+        $refunded = array_column(self::createProductsArray($order, $refundedLines, true), 'code');
+
+        return array_values(array_diff($refunded, $kept));
+    }
+
+    /**
+     * Whether credit slips took the whole line: every piece and its whole price. A line refunded in part keeps its
+     * full quantity; so does one refunded for part of its price, which PrestaShop's partial refund books on a piece.
+     *
+     * @param array $product order_detail row
+     *
+     * @return bool
+     */
+    public static function isRefunded(array $product)
+    {
+        $refunded = isset($product['product_quantity_refunded']) ? (int) $product['product_quantity_refunded'] : 0;
+        $amount = isset($product['total_refunded_tax_incl']) ? (float) $product['total_refunded_tax_incl'] : 0.0;
+        if (isset($product['id_order_detail'])) {
+            // PrestaShop 1.7.8 raises the refunded quantity and amount only after the credit slip and its hook
+            // (actionOrderSlipAdd); the slip's own lines are written before.
+            $onSlips = \Db::getInstance()->getRow(
+                'SELECT SUM(`product_quantity`) AS quantity, SUM(`amount_tax_incl`) AS amount
+                FROM `' . _DB_PREFIX_ . 'order_slip_detail`
+                WHERE `id_order_detail` = ' . (int) $product['id_order_detail']
+            );
+            $refunded = max($refunded, (int) ($onSlips['quantity'] ?? 0));
+            $amount = max($amount, (float) ($onSlips['amount'] ?? 0));
+        }
+        $price = isset($product['total_price_tax_incl']) ? (float) $product['total_price_tax_incl'] : 0.0;
+
+        return (int) $product['product_quantity'] - $refunded <= 0 && $amount >= $price - 0.005;
     }
 
     /**

@@ -1,5 +1,15 @@
 # CHANGELOG
 
+## v1.6.0
+
+Added:
+
+- Refunded and cancelled orders leave Miguel, so the reader loses the e-books: an order reaching one of the new setting's "Order states that remove the order from Miguel" (by default cancelled, refunded and payment error), or whose every line was refunded by credit slips, is sent as `DELETE /v2/orders/{reference}` — Miguel's app orders too — and flagged `deleted` (and sent unpaid, so a Miguel that predates the flag never processes it again) in the `orders` feed. Lines refunded in full (every piece and its whole price; a partial refund of part of the price keeps the book) are no longer sent; the feed lists them as `refunded_products`, which is how Miguel takes them from an app order too. A credit slip now syncs the order (new hook `actionOrderSlipAdd`, registered by the `1.6.0` upgrade).
+
+Changed:
+
+- The settings form is tidier: all fields share one width, and labels sit left-aligned above their fields on narrower screens.
+
 ## v1.5.0
 
 Added:

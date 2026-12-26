@@ -67,3 +67,5 @@ $_MODULE['<{miguel}prestashop>purchased_801ab24683a4a8c433c6eb40c48bcd9d'] = 'Ke
 $_MODULE['<{miguel}prestashop>purchased_dfd9a0e1493f776d56327563786abc61'] = 'Knihy se připravují';
 $_MODULE['<{miguel}prestashop>purchased_389f410e7588fb1c35e009d73a91a819'] = 'Dosud jste nezakoupili žádné knihy.';
 $_MODULE['<{miguel}prestashop>purchased_cc996c26328bb6621aa2686ab6601024'] = 'Zakoupené e-knihy';
+$_MODULE['<{miguel}prestashop>miguel_eec861f986502ccf4970d2844f86a859'] = 'Stavy objednávky, které ji z Miguela odeberou';
+$_MODULE['<{miguel}prestashop>miguel_3f66a679323a38ebeecaae0c1d388ad1'] = 'Dosažením některého z těchto stavů zákazník o e-knihy přijde. Odebere se i objednávka, jejíž všechny položky byly vráceny dobropisem.';
